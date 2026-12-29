@@ -12,12 +12,13 @@ import {
   enableCaption, enableAltText, enableThreadsPost, editAltText, editThreadsPost, threadsCredits,
   type CaptionLength, type TitleLength, type VoiceVariant,
 } from '../../store'
-import type { CallTimings, GenerateRequest } from '../../types'
+import type { CallTimings, GenerateRequest, GenerateResponse, VoiceOutput } from '../../types'
 import { getProvider, getAllProviders } from '../../providers/registry'
 import { GenerationStatsLine } from '../shared/GenerationStatsLine'
 import { resizeForLLM, loadAllCaptionVoices, loadDraftsMeta } from '../../store/storage'
 import { buildSystemPrompt, buildUserPrompt, buildTemplateSystemPrompt, buildMultiVoiceSystemPrompt, buildMultiVoiceTemplateSystemPrompt, getLengthSpec, calcCaptionBudget, getTitleSpec, calcThreadsBudget } from '../../utils/prompts'
 import { buildRepetitionContext } from '../../utils/repetition'
+import { resolveTitleClashes } from '../../utils/retitle'
 import { buildVoiceKeys } from '../../utils/voiceKeys'
 import { extractLLMFields, extractUserFields, assembleTemplate, staticTextLength } from '../../utils/templateParser'
 import { useState, useEffect as useEffectAlias } from 'preact/hooks'
@@ -252,6 +253,46 @@ export function GenerateTab() {
       if (wantAlt || !keepUnrequested) editAltText.value = []
       if (wantThreads || !keepUnrequested) editThreadsPost.value = ''
 
+      // The prompt asks the model to stay clear of titles already used, but a few
+      // still come back echoing one. Each generated title is checked here, and the
+      // ones that collide get a single text-only retry — no images, so it is quick.
+      // `titleKey` is the template placeholder holding the title; classic mode has
+      // a real `title` field instead.
+      const titleNotes = { retitled: 0, unresolved: [] as string[] }
+      const settleTitles = async (result: GenerateResponse, titleKey?: string) => {
+        const targets: Record<string, GenerateResponse | VoiceOutput> = result.voiceOutputs ?? { title: result }
+        const read = (o: GenerateResponse | VoiceOutput) =>
+          titleKey
+            ? {
+                title: o.llmFills?.[titleKey] || '',
+                caption: Object.entries(o.llmFills || {}).filter(([k]) => k !== titleKey).map(([, v]) => v).join('\n'),
+              }
+            : { title: o.title, caption: o.caption }
+
+        const candidates = Object.entries(targets)
+          .map(([id, o]) => ({ id, ...read(o) }))
+          .filter((c) => c.title.trim())
+
+        const { replacements, unresolved } = await resolveTitleClashes(candidates, repetition, titLenVal, async (systemPrompt, retitlePrompt, keys) => {
+          const r = await timedGenerate({
+            model, images: [], systemPrompt, userPrompt: retitlePrompt, platform,
+            templateLLMFields: keys.map((key) => ({ key })), imageCount: 0,
+          })
+          return r.llmFills || {}
+        })
+
+        for (const [id, title] of Object.entries(replacements)) {
+          const o = targets[id]
+          if (titleKey) {
+            if (o.llmFills) o.llmFills[titleKey] = title
+          } else {
+            o.title = title
+          }
+        }
+        titleNotes.retitled += Object.keys(replacements).length
+        titleNotes.unresolved.push(...unresolved.map((u) => `"${u.title}" echoes "${u.clash.with}"`))
+      }
+
       if (!wantCaption) {
         // Extras only — no caption means no template to fill and nothing for a
         // voice to shape, so this is always a single call.
@@ -269,6 +310,7 @@ export function GenerateTab() {
         // Template mode
         const llmFieldKeys = extractLLMFields(activeTemplate.body)
         const llmFields = llmFieldKeys.map((key) => ({ key }))
+        const titleKey = llmFieldKeys.find((key) => key.toLowerCase() === 'title')
 
         if (hasMultipleVoices) {
           // One call for every voice, same as classic mode — the placeholder fills
@@ -281,6 +323,7 @@ export function GenerateTab() {
             voices: voiceKeys.map((v) => ({ key: v.key, description: v.description })),
             captionBudget: calcCaptionBudget(platform, capLenVal, tmplStatic).budget,
           })
+          if (titleKey) await settleTitles(result, titleKey)
 
           const newVariants: Record<string, VoiceVariant> = {}
           const missing: string[] = []
@@ -316,6 +359,7 @@ export function GenerateTab() {
           const voiceDesc = activeVoices.length === 1 ? activeVoices[0].description : undefined
           const systemPrompt = buildTemplateSystemPrompt(platform, llmFields, voiceDesc, capLenVal, titLenVal, tmplStatic, extraOutputs, imageCount, threadsBudget)
           const result = await timedGenerate({ model, images: resized, systemPrompt, userPrompt, platform, templateLLMFields: llmFields, extraOutputs, imageCount, threadsBudget: threadsBudget.budget })
+          if (titleKey) await settleTitles(result, titleKey)
           generationResult.value = result
           const fills = result.llmFills || {}
           assembledPost.value = assembleTemplate(activeTemplate.body, fills, snippetSelections.value)
@@ -339,6 +383,7 @@ export function GenerateTab() {
             voices: voiceKeys.map((v) => ({ key: v.key, description: v.description })),
             captionBudget: calcCaptionBudget(platform, capLenVal).budget,
           })
+          await settleTitles(result)
 
           // Alt text is shared across the voices; only the copy differs.
           const newVariants: Record<string, VoiceVariant> = {}
@@ -379,6 +424,7 @@ export function GenerateTab() {
           const voiceDesc = activeVoices.length === 1 ? activeVoices[0].description : undefined
           const systemPrompt = buildSystemPrompt(platform, voiceDesc, capLenVal, titLenVal, extraOutputs, imageCount, threadsBudget)
           const result = await timedGenerate({ model, images: resized, systemPrompt, userPrompt, platform, extraOutputs, imageCount, threadsBudget: threadsBudget.budget })
+          await settleTitles(result)
           generationResult.value = result
           editTitle.value = result.title
           editCaption.value = result.caption
@@ -408,6 +454,14 @@ export function GenerateTab() {
         showToast(`Generated ${made}!`, 'success')
       } else {
         showToast(voiceCount > 1 ? `Generated ${voiceCount} voice variants!` : 'Draft generated!', 'success')
+      }
+
+      // Say what the title check did — a silent swap would be hard to evaluate
+      if (titleNotes.retitled) {
+        showToast(`Re-titled ${titleNotes.retitled} — ${titleNotes.retitled === 1 ? 'it' : 'they'} echoed an earlier title`, 'info')
+      }
+      if (titleNotes.unresolved.length) {
+        showToast(`Title ${titleNotes.unresolved[0]} — worth a manual tweak`, 'info')
       }
     } catch (e: any) {
       generationError.value = e.message || 'Generation failed'
