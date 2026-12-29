@@ -19,6 +19,7 @@ import { resizeForLLM, loadAllCaptionVoices, loadDraftsMeta } from '../../store/
 import { buildSystemPrompt, buildUserPrompt, buildTemplateSystemPrompt, buildMultiVoiceSystemPrompt, buildMultiVoiceTemplateSystemPrompt, getLengthSpec, calcCaptionBudget, getTitleSpec, calcThreadsBudget } from '../../utils/prompts'
 import { buildRepetitionContext } from '../../utils/repetition'
 import { resolveTitleClashes } from '../../utils/retitle'
+import { pickTitleLanguages } from '../../utils/titleLanguage'
 import { buildVoiceKeys } from '../../utils/voiceKeys'
 import { extractLLMFields, extractUserFields, assembleTemplate, staticTextLength } from '../../utils/templateParser'
 import { useState, useEffect as useEffectAlias } from 'preact/hooks'
@@ -221,13 +222,20 @@ export function GenerateTab() {
         ...allSnippetSets.value.flatMap((s: SnippetSet) => s.options),
       ].join(' ')
       const repetition = buildRepetitionContext(draftsMeta, boilerplate)
-      const userPrompt = buildUserPrompt(currentNotes.value, images.length, llmSnippets, repetition)
 
       // Determine which voices to generate for
       const activeVoices = selVoiceIds
         .map((id: string) => voices.find((v: CaptionVoice) => v.id === id))
         .filter(Boolean) as CaptionVoice[]
       const hasMultipleVoices = activeVoices.length > 1
+
+      // Roughly one title in six goes out in another language. Only runs that write
+      // a title take part: no caption means no title, and a template may have none.
+      const writesTitle = wantCaption && (!isTemplateMode || !!activeTemplate && extractLLMFields(activeTemplate.body).some((k) => k.toLowerCase() === 'title'))
+      const titleLanguages = writesTitle
+        ? pickTitleLanguages(hasMultipleVoices ? buildVoiceKeys(activeVoices).map((v) => v.key) : [''])
+        : {}
+      const userPrompt = buildUserPrompt(currentNotes.value, images.length, llmSnippets, repetition, titleLanguages)
 
       const capLenVal = captionLength.value
       const titLenVal = titleLength.value

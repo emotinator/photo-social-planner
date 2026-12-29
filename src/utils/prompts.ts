@@ -2,6 +2,7 @@ import type { PlatformId, ExtraOutputs } from '../types'
 import { PLATFORMS, ALT_TEXT_MAX, ALT_TEXT_DESCRIPTION_TARGET } from '../types'
 import type { CaptionLength, TitleLength } from '../store'
 import type { RepetitionContext } from './repetition'
+import type { TitleLanguage } from './titleLanguage'
 
 /* ── Length guidance ── */
 
@@ -394,7 +395,17 @@ ${platform === 'linkedin' ? `- Professional tone, share industry insights
 Respond ONLY with valid JSON. No markdown, no code blocks, just the JSON object.`
 }
 
-export function buildUserPrompt(notes: string, imageCount: number, snippetSelections?: Record<string, string>, repetition?: RepetitionContext): string {
+/**
+ * @param titleLanguages Titles to write in another language, from `pickTitleLanguages`:
+ *   voice key → language, or "" → language for a single-voice run.
+ */
+export function buildUserPrompt(
+  notes: string,
+  imageCount: number,
+  snippetSelections?: Record<string, string>,
+  repetition?: RepetitionContext,
+  titleLanguages?: Record<string, TitleLanguage>
+): string {
   let prompt = `I'm sharing ${imageCount === 1 ? 'this photograph' : `these ${imageCount} photographs`}.`
 
   if (notes.trim()) {
@@ -426,6 +437,14 @@ export function buildUserPrompt(notes: string, imageCount: number, snippetSelect
     if (repetition.overusedTerms.length > 0) {
       prompt += `\n- These descriptive words are already appearing a lot across my planned posts — avoid them here and reach for fresh alternatives: ${repetition.overusedTerms.map((t) => t.word).join(', ')}`
     }
+  }
+
+  const foreign = Object.entries(titleLanguages ?? {})
+  if (foreign.length) {
+    const which = foreign
+      .map(([key, language]) => (key ? `the "${key}" title in ${language}` : `the title in ${language}`))
+      .join(', ')
+    prompt += `\n\nFor variety across my grid, write ${which}. It must be a real, idiomatic phrase a native speaker would use, correctly spelled and accented — not a word-for-word translation of an English title. It keeps the same title length rule (articles count as words). The caption, hashtags and every other title stay in English.`
   }
 
   prompt += '\n\nPlease analyze the image(s) and create a social media post draft.'
