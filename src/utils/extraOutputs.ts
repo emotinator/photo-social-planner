@@ -174,6 +174,22 @@ export function stripCreditsTrailer(text: string): string {
 }
 
 /**
+ * Bring an alt text within Instagram's limit. The prompt allows the full 1000
+ * characters, so a model can run past it — and Instagram silently cuts at the
+ * limit, mid-word. Cut at the last full sentence instead, or failing that the
+ * last word, marked with an ellipsis.
+ */
+export function clampAltText(text: string, max: number = ALT_TEXT_MAX): string {
+  if (text.length <= max) return text
+  // One past the limit, so a sentence ending exactly at the limit still counts
+  const window = text.slice(0, max + 1)
+  const sentenceEnd = Math.max(...['. ', '! ', '? ', '.\n', '!\n', '?\n'].map((p) => window.lastIndexOf(p)))
+  if (sentenceEnd >= max / 2) return text.slice(0, sentenceEnd + 1)
+  const space = text.lastIndexOf(' ', max - 1)
+  return text.slice(0, space > 0 ? space : max - 1).trimEnd() + '…'
+}
+
+/**
  * Coerce whatever the model returned into the shapes we expect.
  * Local models ignore schemas, so alt text can come back as a bare string,
  * a short array, or an over-long one — all normalized to exactly imageCount entries.
@@ -197,7 +213,7 @@ export function normalizeExtras(
       list = []
     }
     // Pad short / truncate long so the array always lines up with the carousel
-    const sized = Array.from({ length: imageCount }, (_, i) => list[i] || '')
+    const sized = Array.from({ length: imageCount }, (_, i) => clampAltText(list[i] || ''))
     if (sized.some((s) => s)) out.altText = sized
   }
 
