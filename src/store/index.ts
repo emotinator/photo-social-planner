@@ -21,6 +21,11 @@ export const toggleTheme = () => {
   applyTheme(theme.value)
 }
 
+export const setTheme = (t: 'dark' | 'light') => {
+  theme.value = t
+  applyTheme(t)
+}
+
 // Caption & title length controls
 export type CaptionLength = 0.5 | 1 | 2 | 3 | 0  // 0 = no limit
 export type TitleLength = 1 | 2 | 4 | 6 | 8 | 0    // word count, 0 = no limit
@@ -96,6 +101,11 @@ export interface VoiceVariant {
   text: string
   altText?: string[]
   threadsPost?: string
+  /** Classic mode: this voice's own title and hashtags */
+  title?: string
+  hashtags?: string[]
+  /** Template mode: this voice's placeholder values, saved with the draft */
+  llmFills?: Record<string, string>
 }
 export const voiceVariants = signal<Record<string, VoiceVariant>>({})  // voiceId -> that voice's outputs
 export const chosenVoiceId = signal<string | null>(null)  // which variant user picked
@@ -117,7 +127,7 @@ export const providerConfigs = signal<Record<string, ProviderConfig>>({
     id: 'anthropic',
     enabled: true,
     apiKey: '',
-    defaultModel: 'claude-sonnet-4-20250514',
+    defaultModel: 'claude-opus-5-6',
   },
 })
 
@@ -146,6 +156,36 @@ export const showToast = (message: string, type: ToastMsg['type'] = 'info') => {
 // ── Persist & restore settings from localStorage ──
 import { effect } from '@preact/signals'
 
+/**
+ * Merge provider settings from elsewhere (an imported bundle) into the live ones.
+ * An API key is a secret of this machine: a bundle never carries one, and an old
+ * bundle that does cannot replace the key already set here — only fill an empty one.
+ */
+export function mergeProviderConfigs(incoming: Record<string, Partial<ProviderConfig>>) {
+  const next = { ...providerConfigs.value }
+  for (const [id, cfg] of Object.entries(incoming)) {
+    if (!cfg || typeof cfg !== 'object') continue
+    const local = next[id]
+    const { apiKey, ...rest } = cfg
+    next[id] = { ...local, ...rest, id, enabled: rest.enabled ?? local?.enabled ?? true, apiKey: local?.apiKey || apiKey || '' }
+  }
+  providerConfigs.value = next
+}
+
+/** Apply saved generation settings to the live signals (startup, and bundle import) */
+export function applyGenerationSettings(s: Record<string, any>) {
+  if (!s || typeof s !== 'object') return
+  if (s.provider) selectedProvider.value = s.provider
+  if (s.model) selectedModel.value = s.model
+  if (s.platform) currentPlatform.value = s.platform
+  if (s.captionLength !== undefined) captionLength.value = s.captionLength
+  if (s.titleLength !== undefined) titleLength.value = s.titleLength
+  if (s.templateId !== undefined) selectedTemplateId.value = s.templateId
+  if (s.enableCaption !== undefined) enableCaption.value = !!s.enableCaption
+  if (s.enableAltText !== undefined) enableAltText.value = !!s.enableAltText
+  if (s.enableThreadsPost !== undefined) enableThreadsPost.value = !!s.enableThreadsPost
+}
+
 // Provider configs
 const savedConfigs = localStorage.getItem('psp-providers')
 if (savedConfigs) {
@@ -162,16 +202,7 @@ effect(() => {
 const savedSettings = localStorage.getItem('psp-gen-settings')
 if (savedSettings) {
   try {
-    const s = JSON.parse(savedSettings)
-    if (s.provider) selectedProvider.value = s.provider
-    if (s.model) selectedModel.value = s.model
-    if (s.platform) currentPlatform.value = s.platform
-    if (s.captionLength !== undefined) captionLength.value = s.captionLength
-    if (s.titleLength !== undefined) titleLength.value = s.titleLength
-    if (s.templateId !== undefined) selectedTemplateId.value = s.templateId
-    if (s.enableCaption !== undefined) enableCaption.value = !!s.enableCaption
-    if (s.enableAltText !== undefined) enableAltText.value = !!s.enableAltText
-    if (s.enableThreadsPost !== undefined) enableThreadsPost.value = !!s.enableThreadsPost
+    applyGenerationSettings(JSON.parse(savedSettings))
   } catch {}
 }
 

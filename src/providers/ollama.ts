@@ -124,6 +124,15 @@ export const ollamaProvider: LLMProvider = {
       genTokens: data.eval_count,
     }
 
+    // Out of room partway through: the JSON is cut off, or parses with keys or alt
+    // texts missing. Say so plainly rather than returning half a result.
+    if (data.done_reason === 'length') {
+      throw new Error(
+        `The model ran out of room before finishing${imgCount > 1 ? ` all ${imgCount} images` : ''}. ` +
+        `Try fewer images or voices, or turn off an output you don't need.`
+      )
+    }
+
     // Template mode: extract all keys as llmFills
     if (req.templateLLMFields) {
       return { ...parseTemplateResponse(raw, req.templateLLMFields.map((f) => f.key), req.extraOutputs, imgCount, req.voices), timings }
@@ -158,15 +167,16 @@ function parseTemplateResponse(
       ...normalizeVoiceOutputs(parsed, voices, expectedKeys),
     }
   } catch {
-    return {
-      title: '',
-      caption: raw,
-      hashtags: [],
-      templateFields: {},
-      llmFills: {},
-      raw,
-    }
+    throw malformed(raw)
   }
+}
+
+/**
+ * Every request carries a JSON schema, so output that does not parse is a failed
+ * generation — not a caption. It used to be dropped into the caption field as-is.
+ */
+function malformed(raw: string): Error {
+  return new Error(raw.trim() ? 'The model returned malformed output — try again' : 'The model returned nothing — try again')
 }
 
 function parseResponse(
@@ -187,17 +197,6 @@ function parseResponse(
       ...normalizeVoiceOutputs(parsed, voices),
     }
   } catch {
-    // Fallback: try to extract from text
-    const titleMatch = raw.match(/title[:\s]*["']?([^"'\n]+)/i)
-    const captionMatch = raw.match(/caption[:\s]*["']?([^"'\n]+)/i)
-    const hashtagMatch = raw.match(/#\w+/g)
-
-    return {
-      title: titleMatch?.[1]?.trim() || '',
-      caption: captionMatch?.[1]?.trim() || raw,
-      hashtags: hashtagMatch?.map((h) => h.replace(/^#/, '')) || [],
-      templateFields: {},
-      raw,
-    }
+    throw malformed(raw)
   }
 }

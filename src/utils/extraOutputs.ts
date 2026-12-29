@@ -149,6 +149,37 @@ export function buildOutputSchema(req: {
 }
 
 /**
+ * The same schema, reduced to what Claude's structured outputs accept.
+ *
+ * The API rejects `maxItems`, any `minItems` above 1 and numeric bounds with a 400,
+ * and wants `additionalProperties: false` on every object. Dropping the item counts
+ * loses the hard per-image count Ollama gets, so the count stays in the alt text
+ * description and `normalizeExtras` still pads or trims to one entry per image.
+ */
+export function toStrictSchema(schema: any): any {
+  if (Array.isArray(schema)) return schema.map(toStrictSchema)
+  if (!schema || typeof schema !== 'object') return schema
+
+  const out: Record<string, any> = {}
+  for (const [key, value] of Object.entries(schema)) {
+    if (['maxItems', 'minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'multipleOf'].includes(key)) continue
+    if (key === 'minItems') {
+      out.minItems = Math.min(1, Number(value) || 0)
+      continue
+    }
+    if (key === 'properties') {
+      out.properties = Object.fromEntries(
+        Object.entries(value as Record<string, any>).map(([k, v]) => [k, toStrictSchema(v)])
+      )
+      continue
+    }
+    out[key] = toStrictSchema(value)
+  }
+  if (out.type === 'object') out.additionalProperties = false
+  return out
+}
+
+/**
  * Models routinely sign off a Threads post with a stand-in for the credits —
  * "[credits below]", a bare "Credits:", dot spacers, or an imitation of the real
  * block — even when told not to. The real block is appended afterwards, so any
@@ -171,6 +202,22 @@ export function stripCreditsTrailer(text: string): string {
   const stripped = lines.slice(0, end).join('\n').trimEnd()
   // If it consumed everything, the heuristic misread real prose — keep the original
   return stripped || text.trim()
+}
+
+/**
+ * Bring an alt text within Instagram's limit. The prompt allows the full 1000
+ * characters, so a model can run past it — and Instagram silently cuts at the
+ * limit, mid-word. Cut at the last full sentence instead, or failing that the
+ * last word, marked with an ellipsis.
+ */
+export function clampAltText(text: string, max: number = ALT_TEXT_MAX): string {
+  if (text.length <= max) return text
+  // One past the limit, so a sentence ending exactly at the limit still counts
+  const window = text.slice(0, max + 1)
+  const sentenceEnd = Math.max(...['. ', '! ', '? ', '.\n', '!\n', '?\n'].map((p) => window.lastIndexOf(p)))
+  if (sentenceEnd >= max / 2) return text.slice(0, sentenceEnd + 1)
+  const space = text.lastIndexOf(' ', max - 1)
+  return text.slice(0, space > 0 ? space : max - 1).trimEnd() + '…'
 }
 
 /**
@@ -197,7 +244,7 @@ export function normalizeExtras(
       list = []
     }
     // Pad short / truncate long so the array always lines up with the carousel
-    const sized = Array.from({ length: imageCount }, (_, i) => list[i] || '')
+    const sized = Array.from({ length: imageCount }, (_, i) => clampAltText(list[i] || ''))
     if (sized.some((s) => s)) out.altText = sized
   }
 

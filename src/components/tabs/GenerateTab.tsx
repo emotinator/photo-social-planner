@@ -349,6 +349,7 @@ export function GenerateTab() {
               text: assembleTemplate(activeTemplate.body, out.llmFills || {}, snippetSelections.value),
               altText: result.altText,
               threadsPost: out.threadsPost,
+              llmFills: out.llmFills,
             }
           }
 
@@ -410,6 +411,8 @@ export function GenerateTab() {
               text: out.caption,
               altText: result.altText,
               threadsPost: out.threadsPost,
+              title: out.title,
+              hashtags: out.hashtags,
             }
           }
 
@@ -422,12 +425,11 @@ export function GenerateTab() {
 
           voiceVariants.value = newVariants
           const firstId = voiceKeys.find((v) => newVariants[v.id])!.id
-          const firstKey = voiceKeys.find((v) => v.id === firstId)!.key
           chosenVoiceId.value = firstId
           editCaption.value = newVariants[firstId].text
           applyVariantExtras(newVariants[firstId])
-          editTitle.value = result.voiceOutputs?.[firstKey]?.title || ''
-          editHashtags.value = result.voiceOutputs?.[firstKey]?.hashtags || []
+          editTitle.value = newVariants[firstId].title || ''
+          editHashtags.value = newVariants[firstId].hashtags || []
 
           if (missing.length) {
             showToast(`No caption came back for ${missing.join(', ')} — regenerate to fill ${missing.length === 1 ? 'it' : 'them'} in`, 'error')
@@ -895,7 +897,11 @@ export function GenerateTab() {
                     if (isTemplateMode) {
                       assembledPost.value = text
                     } else {
+                      // Each voice wrote its own title and hashtags — take them with the caption
+                      const v = variant as VoiceVariant
                       editCaption.value = text
+                      if (v.title !== undefined) editTitle.value = v.title
+                      if (v.hashtags) editHashtags.value = v.hashtags
                     }
                     // Keep the Threads post in step with the chosen voice. Alt text is
                     // shared by every voice, so it is left as it stands — re-applying

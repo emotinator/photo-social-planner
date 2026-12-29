@@ -19,10 +19,10 @@ Built with **Preact + Vite + TypeScript**. Spiritual successor to [Photo Overlay
 - **Content length controls** — title word-count slider (1w–8w) and caption paragraph slider (micro–3 paragraphs) with live character budget aware of platform limits and template overhead
 - **Instagram preview** — real-time preview matching IG's layout, carousel nav, dynamic aspect ratios
 - **Deliver tab** — download all images as zip, individual downloads, copy caption/hashtags to clipboard
-- **Plan tab** — save drafts, set planned post dates, drag-to-reorder, status tracking (draft → planned → posted), overdue/today flags
+- **Plan tab** — save drafts, set planned post dates, status tracking (draft → planned → posted), overdue/today flags, sorted by planned date
 - **Export/Import** — back up all templates, snippets, voices, and settings as a single JSON file
-- **Dark/Light theme** — system-matched or manual toggle, persisted across sessions
-- **All data stays local** — IndexedDB for drafts/images/templates, localStorage for settings; API keys never leave your machine except to authenticate
+- **Dark/Light theme** — dark by default, toggle in the header, persisted across sessions
+- **All data stays local** — IndexedDB for drafts/images/templates, localStorage for settings; API keys never leave your machine except to authenticate, and are left out of exported settings
 
 ---
 
@@ -76,9 +76,11 @@ npm run build
 npm run preview   # serves the dist/ folder
 ```
 
+Claude needs the `/api/anthropic` proxy, which `npm run dev` and `npm run preview` both provide. Serving `dist/` from any other static host leaves Ollama working but Claude unreachable.
+
 ### Anthropic API proxy
 
-The Vite dev server includes a built-in proxy to avoid CORS issues with the Claude API. No extra setup needed — requests to `/api/anthropic` are forwarded to `https://api.anthropic.com` automatically. This only works in dev mode (`npm run dev`).
+The Vite dev server includes a built-in proxy to avoid CORS issues with the Claude API. No extra setup needed — requests to `/api/anthropic` are forwarded to `https://api.anthropic.com` automatically. It runs under `npm run dev` and `npm run preview`, not on other static hosts.
 
 ---
 
@@ -87,7 +89,7 @@ The Vite dev server includes a built-in proxy to avoid CORS issues with the Clau
 ### Settings tab
 
 1. **Ollama** — Base URL defaults to `http://localhost:11434`. Click "Test Connection" to verify.
-2. **Claude (Anthropic)** — Paste your API key (`sk-ant-...`). Stored in localStorage only.
+2. **Claude (Anthropic)** — Paste your API key (`sk-ant-...`). Stored in localStorage only. The model list is read from your account, showing the models that can see images; Claude Opus 5.6 is the default.
 
 All settings — provider, model, platform, template, caption/title length — are **automatically saved** and restored on next launch.
 
@@ -170,7 +172,7 @@ Gear: [User Camera-Gear]
 - **Overwrite vs Save New** — when editing a previously saved draft, choose to update it in-place or save as a new copy
 - **Auto-title** — drafts are named from the title field, or the first words of the caption if no title is set
 - **Set planned date** — click the calendar icon on any draft card; setting a date auto-transitions to "planned" status
-- **Drag to reorder** — grab the handle on the left to arrange posts in your preferred order
+- **Order** — drafts are listed by planned date, latest first; undated drafts follow, most recently updated first
 - **Status cycle** — click the status badge to cycle: draft → planned → posted
 - **Overdue** flag (red) and **today** flag appear automatically based on planned dates
 - **Platform tags** — colored badges showing which platform each draft targets
@@ -191,7 +193,7 @@ src/
   providers/
     registry.ts            # Provider registry
     ollama.ts              # Ollama API integration (vision + JSON mode)
-    anthropic.ts           # Claude API via Vite proxy (tool_use for structured output)
+    anthropic.ts           # Claude API via Vite proxy (structured outputs, live model list)
   utils/
     prompts.ts             # System/user prompt builders with length & voice injection
     templateParser.ts      # Regex parser for [LLM ...] and [User ...] placeholders
@@ -211,7 +213,7 @@ src/
       GenerateTab.tsx      # LLM generation workflow, length sliders, voice picker, new post
       TemplatesTab.tsx     # Template, snippet set, and voice editors
       DeliverTab.tsx       # Download, zip, clipboard
-      PlanTab.tsx          # Draft management, scheduling, drag reorder
+      PlanTab.tsx          # Draft management, scheduling, status
       SettingsTab.tsx      # Provider configuration
     preview/
       InstagramPreview.tsx # IG post mockup with carousel

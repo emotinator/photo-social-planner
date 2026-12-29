@@ -162,7 +162,7 @@ export function SettingsTab() {
       <div class="section">
         <div class="section-label">Security</div>
         <div style={{ fontSize: '12px', color: 'var(--text3)', fontFamily: "'DM Mono', monospace", lineHeight: '1.6' }}>
-          API keys are stored in your browser's localStorage and never leave your machine except to authenticate with the chosen provider.
+          API keys are stored in your browser's localStorage and never leave your machine except to authenticate with the chosen provider. They are left out of the Templates export file, so a backup or a shared bundle never carries them — set the key again on a new machine.
         </div>
       </div>
     </>
