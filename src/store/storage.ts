@@ -29,6 +29,19 @@ function getDB() {
 }
 
 // Draft CRUD
+
+/**
+ * Image ids that `draftId` no longer needs and no other draft refers to. "Save as
+ * new" keeps the loaded draft's image ids, so two drafts can share an image
+ * record, and deleting it for one would leave the other without its picture.
+ */
+function unreferencedImageIds(allDrafts: Draft[], draftId: string, dropped: string[]): string[] {
+  const stillUsed = new Set(
+    allDrafts.filter((d) => d.id !== draftId).flatMap((d) => d.images.map((img) => img.id))
+  )
+  return dropped.filter((id) => !stillUsed.has(id))
+}
+
 export async function saveDraft(draft: Draft): Promise<void> {
   const db = await getDB()
   // Store images separately to keep draft objects lean
@@ -38,10 +51,25 @@ export async function saveDraft(draft: Draft): Promise<void> {
     thumbnail: undefined,
   }))
 
+  const tx = db.transaction(['drafts', 'images'], 'readwrite')
+  const drafts = tx.objectStore('drafts')
+  const images = tx.objectStore('images')
+
+  // Images removed from this draft since its last save would otherwise stay in
+  // the database with nothing pointing at them
+  const previous = (await drafts.get(draft.id)) as Draft | undefined
+  if (previous) {
+    const kept = new Set(draft.images.map((img) => img.id))
+    const dropped = previous.images.map((img) => img.id).filter((id) => !kept.has(id))
+    if (dropped.length) {
+      const all = (await drafts.getAll()) as Draft[]
+      for (const id of unreferencedImageIds(all, draft.id, dropped)) await images.delete(id)
+    }
+  }
+
   // Save image blobs
-  const tx = db.transaction('images', 'readwrite')
   for (const img of draft.images) {
-    await tx.store.put({
+    await images.put({
       id: img.id,
       draftId: draft.id,
       blob: img.blob,
@@ -52,10 +80,25 @@ export async function saveDraft(draft: Draft): Promise<void> {
       height: img.height,
     })
   }
-  await tx.done
 
   // Save draft with image refs (no blobs)
-  await db.put('drafts', { ...draft, images: imageRefs })
+  await drafts.put({ ...draft, images: imageRefs })
+  await tx.done
+}
+
+/**
+ * Change fields of a saved draft without touching its images. Status and date
+ * edits go through here — saving the whole draft rewrites every full-size image.
+ */
+export async function updateDraftMeta(
+  id: string,
+  patch: Partial<Omit<Draft, 'id' | 'images'>>
+): Promise<void> {
+  const db = await getDB()
+  const tx = db.transaction('drafts', 'readwrite')
+  const record = await tx.store.get(id)
+  if (record) await tx.store.put({ ...record, ...patch })
+  await tx.done
 }
 
 export async function loadDraft(id: string): Promise<Draft | undefined> {
@@ -123,21 +166,23 @@ export async function loadDraftsMeta(): Promise<Draft[]> {
 
 export async function deleteDraft(id: string): Promise<void> {
   const db = await getDB()
+  const tx = db.transaction(['drafts', 'images'], 'readwrite')
+  const drafts = tx.objectStore('drafts')
+  const images = tx.objectStore('images')
 
-  // Delete associated images
-  const draft = await db.get('drafts', id)
+  // Delete associated images, except any another draft still uses
+  const draft = (await drafts.get(id)) as Draft | undefined
   if (draft) {
-    const tx = db.transaction('images', 'readwrite')
-    for (const ref of draft.images) {
-      await tx.store.delete(ref.id)
-    }
-    await tx.done
+    const all = (await drafts.getAll()) as Draft[]
+    const ids = draft.images.map((img) => img.id)
+    for (const imageId of unreferencedImageIds(all, id, ids)) await images.delete(imageId)
   }
 
-  await db.delete('drafts', id)
+  await drafts.delete(id)
+  await tx.done
 }
 
-// Template CRUD
+// Templates
 export async function saveTemplate(template: PostTemplate): Promise<void> {
   const db = await getDB()
   await db.put('templates', template)

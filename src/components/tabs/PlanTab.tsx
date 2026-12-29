@@ -8,7 +8,7 @@ import {
   assembledPost, selectedTemplateId, snippetSelections,
   editAltText, editThreadsPost, staleAltImageIds,
 } from '../../store'
-import { saveDraft, loadAllDrafts, deleteDraft } from '../../store/storage'
+import { saveDraft, loadAllDrafts, deleteDraft, updateDraftMeta } from '../../store/storage'
 import { PLATFORMS } from '../../types'
 import type { Draft, DraftImage, PlatformId } from '../../types'
 import { PlatformGlyph } from '../shared/PlatformGlyph'
@@ -201,20 +201,26 @@ export function PlanTab() {
     showToast('Draft loaded', 'info')
   }
 
+  /**
+   * Save a status or date edit. Only the draft record is written, and the list
+   * is patched in place — the images haven't changed, so neither rewriting nor
+   * reloading every full-size blob is needed.
+   */
+  const updateMeta = async (draft: Draft, patch: Partial<Draft>) => {
+    const changes = { ...patch, updatedAt: new Date().toISOString() }
+    await updateDraftMeta(draft.id, changes)
+    savedDrafts.value = savedDrafts.value.map((d) => (d.id === draft.id ? { ...d, ...changes } : d))
+  }
+
   const toggleStatus = async (draft: Draft) => {
     const nextStatus = draft.status === 'draft' ? 'planned' : draft.status === 'planned' ? 'posted' : 'draft'
-    const updated = { ...draft, status: nextStatus as Draft['status'], updatedAt: new Date().toISOString() }
-    await saveDraft(updated)
-    savedDrafts.value = await loadAllDrafts()
+    await updateMeta(draft, { status: nextStatus })
   }
 
   const handleDateChange = async (draft: Draft, field: 'plannedDate' | 'threadsPlannedDate', dateStr: string) => {
-    const updated = { ...draft, [field]: dateStr || undefined, updatedAt: new Date().toISOString() }
-    if (dateStr && draft.status === 'draft') {
-      updated.status = 'planned'
-    }
-    await saveDraft(updated)
-    savedDrafts.value = await loadAllDrafts()
+    const patch: Partial<Draft> = { [field]: dateStr || undefined }
+    if (dateStr && draft.status === 'draft') patch.status = 'planned'
+    await updateMeta(draft, patch)
   }
 
   // Sort by planned date, latest first; undated drafts sink to the bottom
