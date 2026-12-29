@@ -5,7 +5,7 @@ import {
   activeTab, showToast, editingDraftId, scrollToPlanDraftId,
   selectedProvider, selectedModel,
   assembledPost, selectedTemplateId, snippetSelections,
-  editAltText, editThreadsPost,
+  editAltText, editThreadsPost, staleAltImageIds,
 } from '../../store'
 import { saveDraft, loadAllDrafts, deleteDraft } from '../../store/storage'
 import { PLATFORMS } from '../../types'
@@ -164,6 +164,7 @@ export function PlanTab() {
     editCaption.value = draft.caption
     editHashtags.value = draft.hashtags
     editAltText.value = draft.altText || []
+    staleAltImageIds.value = []
     editThreadsPost.value = draft.threadsPost || ''
     editingDraftId.value = draft.id
 

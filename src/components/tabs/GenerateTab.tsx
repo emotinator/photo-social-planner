@@ -9,19 +9,21 @@ import {
   snippetSelections, snippetLLMContext, assembledPost,
   allCaptionVoices, selectedVoiceIds, voiceVariants, chosenVoiceId,
   captionLength, titleLength,
-  enableCaption, enableAltText, enableThreadsPost, editAltText, editThreadsPost, threadsCredits,
+  enableCaption, enableAltText, enableThreadsPost, editAltText, editThreadsPost, threadsCredits, staleAltImageIds,
   type CaptionLength, type TitleLength, type VoiceVariant,
 } from '../../store'
-import type { CallTimings, GenerateRequest } from '../../types'
+import type { CallTimings, GenerateRequest, GenerateResponse, VoiceOutput } from '../../types'
 import { getProvider, getAllProviders } from '../../providers/registry'
 import { GenerationStatsLine } from '../shared/GenerationStatsLine'
 import { resizeForLLM, loadAllCaptionVoices, loadDraftsMeta } from '../../store/storage'
 import { buildSystemPrompt, buildUserPrompt, buildTemplateSystemPrompt, buildMultiVoiceSystemPrompt, buildMultiVoiceTemplateSystemPrompt, getLengthSpec, calcCaptionBudget, getTitleSpec, calcThreadsBudget } from '../../utils/prompts'
 import { buildRepetitionContext } from '../../utils/repetition'
+import { resolveTitleClashes } from '../../utils/retitle'
+import { pickTitleLanguages } from '../../utils/titleLanguage'
 import { buildVoiceKeys } from '../../utils/voiceKeys'
 import { extractLLMFields, extractUserFields, assembleTemplate, staticTextLength } from '../../utils/templateParser'
 import { useState, useEffect as useEffectAlias } from 'preact/hooks'
-import type { PostTemplate, SnippetSet, CaptionVoice } from '../../types'
+import type { PostTemplate, SnippetSet, CaptionVoice, DraftImage } from '../../types'
 import { PLATFORMS, ALT_TEXT_MAX, ALT_TEXT_DESCRIPTION_TARGET } from '../../types'
 
 /**
@@ -47,6 +49,18 @@ export function GenerateTab() {
   const error = generationError.value
   const [newHashtag, setNewHashtag] = useState('')
   const [outputTab, setOutputTab] = useState<'post' | 'alt' | 'threads'>('post')
+
+  // Thumbnails for the alt text list, so each description sits next to the image it
+  // belongs to — the same pairing the Deliver tab shows
+  const [altThumbs, setAltThumbs] = useState<Record<string, string>>({})
+  useEffect(() => {
+    const urls: Record<string, string> = {}
+    for (const img of images as DraftImage[]) {
+      urls[img.id] = URL.createObjectURL(img.thumbnail || img.blob)
+    }
+    setAltThumbs(urls)
+    return () => Object.values(urls).forEach(URL.revokeObjectURL)
+  }, [images])
 
   // ── Outputs ──
   // The caption is one output among three rather than an assumed baseline, so an
@@ -120,6 +134,7 @@ export function GenerateTab() {
     editCaption.value = ''
     editHashtags.value = []
     editAltText.value = []
+    staleAltImageIds.value = []
     editThreadsPost.value = ''
     assembledPost.value = ''
     generationResult.value = null
@@ -200,14 +215,28 @@ export function GenerateTab() {
       // Load planned-post metadata fresh (no image blobs) so repetition context
       // reflects the current queue even if the Plan tab was never opened.
       const draftsMeta = (await loadDraftsMeta()).filter((d) => d.id !== editingDraftId.value)
-      const repetition = buildRepetitionContext(draftsMeta)
-      const userPrompt = buildUserPrompt(currentNotes.value, images.length, llmSnippets, repetition)
+      // Template bodies and snippet options recur in every assembled post by design;
+      // handing them over keeps them out of the "overused words" count. Every tab
+      // stays mounted, so the Templates tab has already loaded both lists.
+      const boilerplate = [
+        ...allTemplates.value.map((t: PostTemplate) => t.body),
+        ...allSnippetSets.value.flatMap((s: SnippetSet) => s.options),
+      ].join(' ')
+      const repetition = buildRepetitionContext(draftsMeta, boilerplate)
 
       // Determine which voices to generate for
       const activeVoices = selVoiceIds
         .map((id: string) => voices.find((v: CaptionVoice) => v.id === id))
         .filter(Boolean) as CaptionVoice[]
       const hasMultipleVoices = activeVoices.length > 1
+
+      // Roughly one title in six goes out in another language. Only runs that write
+      // a title take part: no caption means no title, and a template may have none.
+      const writesTitle = wantCaption && (!isTemplateMode || !!activeTemplate && extractLLMFields(activeTemplate.body).some((k) => k.toLowerCase() === 'title'))
+      const titleLanguages = writesTitle
+        ? pickTitleLanguages(hasMultipleVoices ? buildVoiceKeys(activeVoices).map((v) => v.key) : [''])
+        : {}
+      const userPrompt = buildUserPrompt(currentNotes.value, images.length, llmSnippets, repetition, titleLanguages)
 
       const capLenVal = captionLength.value
       const titLenVal = titleLength.value
@@ -230,8 +259,51 @@ export function GenerateTab() {
       // run replaces only what it was asked for: adding a Threads post must not wipe
       // the caption already planned.
       const keepUnrequested = !!editingDraftId.value
-      if (wantAlt || !keepUnrequested) editAltText.value = []
+      if (wantAlt || !keepUnrequested) {
+        editAltText.value = []
+        staleAltImageIds.value = []
+      }
       if (wantThreads || !keepUnrequested) editThreadsPost.value = ''
+
+      // The prompt asks the model to stay clear of titles already used, but a few
+      // still come back echoing one. Each generated title is checked here, and the
+      // ones that collide get a single text-only retry — no images, so it is quick.
+      // `titleKey` is the template placeholder holding the title; classic mode has
+      // a real `title` field instead.
+      const titleNotes = { retitled: 0, unresolved: [] as string[] }
+      const settleTitles = async (result: GenerateResponse, titleKey?: string) => {
+        const targets: Record<string, GenerateResponse | VoiceOutput> = result.voiceOutputs ?? { title: result }
+        const read = (o: GenerateResponse | VoiceOutput) =>
+          titleKey
+            ? {
+                title: o.llmFills?.[titleKey] || '',
+                caption: Object.entries(o.llmFills || {}).filter(([k]) => k !== titleKey).map(([, v]) => v).join('\n'),
+              }
+            : { title: o.title, caption: o.caption }
+
+        const candidates = Object.entries(targets)
+          .map(([id, o]) => ({ id, ...read(o) }))
+          .filter((c) => c.title.trim())
+
+        const { replacements, unresolved } = await resolveTitleClashes(candidates, repetition, titLenVal, async (systemPrompt, retitlePrompt, keys) => {
+          const r = await timedGenerate({
+            model, images: [], systemPrompt, userPrompt: retitlePrompt, platform,
+            templateLLMFields: keys.map((key) => ({ key })), imageCount: 0,
+          })
+          return r.llmFills || {}
+        })
+
+        for (const [id, title] of Object.entries(replacements)) {
+          const o = targets[id]
+          if (titleKey) {
+            if (o.llmFills) o.llmFills[titleKey] = title
+          } else {
+            o.title = title
+          }
+        }
+        titleNotes.retitled += Object.keys(replacements).length
+        titleNotes.unresolved.push(...unresolved.map((u) => `"${u.title}" echoes "${u.clash.with}"`))
+      }
 
       if (!wantCaption) {
         // Extras only — no caption means no template to fill and nothing for a
@@ -250,6 +322,7 @@ export function GenerateTab() {
         // Template mode
         const llmFieldKeys = extractLLMFields(activeTemplate.body)
         const llmFields = llmFieldKeys.map((key) => ({ key }))
+        const titleKey = llmFieldKeys.find((key) => key.toLowerCase() === 'title')
 
         if (hasMultipleVoices) {
           // One call for every voice, same as classic mode — the placeholder fills
@@ -262,6 +335,7 @@ export function GenerateTab() {
             voices: voiceKeys.map((v) => ({ key: v.key, description: v.description })),
             captionBudget: calcCaptionBudget(platform, capLenVal, tmplStatic).budget,
           })
+          if (titleKey) await settleTitles(result, titleKey)
 
           const newVariants: Record<string, VoiceVariant> = {}
           const missing: string[] = []
@@ -297,6 +371,7 @@ export function GenerateTab() {
           const voiceDesc = activeVoices.length === 1 ? activeVoices[0].description : undefined
           const systemPrompt = buildTemplateSystemPrompt(platform, llmFields, voiceDesc, capLenVal, titLenVal, tmplStatic, extraOutputs, imageCount, threadsBudget)
           const result = await timedGenerate({ model, images: resized, systemPrompt, userPrompt, platform, templateLLMFields: llmFields, extraOutputs, imageCount, threadsBudget: threadsBudget.budget })
+          if (titleKey) await settleTitles(result, titleKey)
           generationResult.value = result
           const fills = result.llmFills || {}
           assembledPost.value = assembleTemplate(activeTemplate.body, fills, snippetSelections.value)
@@ -320,6 +395,7 @@ export function GenerateTab() {
             voices: voiceKeys.map((v) => ({ key: v.key, description: v.description })),
             captionBudget: calcCaptionBudget(platform, capLenVal).budget,
           })
+          await settleTitles(result)
 
           // Alt text is shared across the voices; only the copy differs.
           const newVariants: Record<string, VoiceVariant> = {}
@@ -360,6 +436,7 @@ export function GenerateTab() {
           const voiceDesc = activeVoices.length === 1 ? activeVoices[0].description : undefined
           const systemPrompt = buildSystemPrompt(platform, voiceDesc, capLenVal, titLenVal, extraOutputs, imageCount, threadsBudget)
           const result = await timedGenerate({ model, images: resized, systemPrompt, userPrompt, platform, extraOutputs, imageCount, threadsBudget: threadsBudget.budget })
+          await settleTitles(result)
           generationResult.value = result
           editTitle.value = result.title
           editCaption.value = result.caption
@@ -390,6 +467,14 @@ export function GenerateTab() {
       } else {
         showToast(voiceCount > 1 ? `Generated ${voiceCount} voice variants!` : 'Draft generated!', 'success')
       }
+
+      // Say what the title check did — a silent swap would be hard to evaluate
+      if (titleNotes.retitled) {
+        showToast(`Re-titled ${titleNotes.retitled} — ${titleNotes.retitled === 1 ? 'it' : 'they'} echoed an earlier title`, 'info')
+      }
+      if (titleNotes.unresolved.length) {
+        showToast(`Title ${titleNotes.unresolved[0]} — worth a manual tweak`, 'info')
+      }
     } catch (e: any) {
       generationError.value = e.message || 'Generation failed'
       showToast(e.message || 'Generation failed', 'error')
@@ -400,6 +485,48 @@ export function GenerateTab() {
       }
     }
   }, [provider, model, images, isTemplateMode, activeTemplate, selVoiceIds, voices, wantCaption, wantAltText, wantThreadsPost, hasAnyOutput])
+
+  // ── Regenerate one slide's alt text ──
+  // After a crop, or to repair one bad description, without re-running the whole
+  // post: one alt-only call with just that image.
+  const [regenAltId, setRegenAltId] = useState<string | null>(null)
+  const regenerateAlt = async (img: DraftImage) => {
+    const p = getProvider(provider)
+    if (!p || !model) {
+      showToast('Select a provider and model first', 'error')
+      return
+    }
+    setRegenAltId(img.id)
+    try {
+      const platform = currentPlatform.value
+      const extras = { altText: true }
+      const result = await p.generate({
+        model,
+        images: [await resizeForLLM(img.blob)],
+        systemPrompt: buildSystemPrompt(platform, undefined, captionLength.value, titleLength.value, extras, 1, undefined, false),
+        userPrompt: buildUserPrompt(currentNotes.value, 1),
+        platform,
+        wantCaption: false,
+        extraOutputs: extras,
+        imageCount: 1,
+      })
+      const text = result.altText?.[0]?.trim()
+      if (!text) throw new Error('No alt text came back — try again')
+
+      // The images may have been reordered while the call ran: write by id
+      const index = currentImages.value.findIndex((x: DraftImage) => x.id === img.id)
+      if (index < 0) return
+      const next = Array.from({ length: currentImages.value.length }, (_, k) => editAltText.value[k] ?? '')
+      next[index] = text
+      editAltText.value = next
+      staleAltImageIds.value = staleAltImageIds.value.filter((id: string) => id !== img.id)
+      showToast(`Alt text rewritten for ${img.filename}`, 'success')
+    } catch (e: any) {
+      showToast(e.message || 'Alt text generation failed', 'error')
+    } finally {
+      setRegenAltId(null)
+    }
+  }
 
   const addHashtag = () => {
     const tag = newHashtag.trim().replace(/^#/, '')
@@ -770,8 +897,10 @@ export function GenerateTab() {
                     } else {
                       editCaption.value = text
                     }
-                    // Keep the extras in step with the chosen voice
-                    applyVariantExtras(variant as VoiceVariant)
+                    // Keep the Threads post in step with the chosen voice. Alt text is
+                    // shared by every voice, so it is left as it stands — re-applying
+                    // the generated copy here would undo edits and any reordering.
+                    applyVariantExtras({ threadsPost: (variant as VoiceVariant).threadsPost })
                   }}
                 >
                   <div style={{ flex: 1 }}>
@@ -893,11 +1022,35 @@ export function GenerateTab() {
           <div style={{ fontSize: '11px', color: 'var(--text3)', fontFamily: "'DM Mono', monospace", marginBottom: '8px' }}>
             Paste into Instagram under Advanced settings → Write alt text.
           </div>
-          {editAltText.value.slice(0, images.length).map((alt: string, i: number) => (
-            <div key={i} class="result-field" style={{ marginBottom: '8px' }}>
-              {images.length > 1 && (
-                <div style={{ fontSize: '11px', color: 'var(--text2)', fontFamily: "'DM Mono', monospace", marginBottom: '3px' }}>
-                  Slide {i + 1} of {images.length}
+          {/* One row per image, in carousel order — the same list, read the same way,
+              as the Deliver tab, so the two can never show different pairings. An image
+              added after the run gets an empty box rather than no box. */}
+          {(images as DraftImage[]).map((img, i) => { const alt: string = editAltText.value[i] ?? ''; return (
+            <div key={img.id} class="result-field alt-text-row" style={{ marginBottom: '8px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
+                {altThumbs[img.id] && (
+                  <img
+                    src={altThumbs[img.id]}
+                    alt={img.filename}
+                    style={{ width: '40px', height: '40px', objectFit: 'cover', borderRadius: '4px', flexShrink: 0 }}
+                  />
+                )}
+                <div class="alt-text-row-label" style={{ fontSize: '11px', color: 'var(--text2)', fontFamily: "'DM Mono', monospace", overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1, minWidth: 0 }}>
+                  {images.length > 1 ? `Slide ${i + 1} of ${images.length} · ` : ''}{img.filename}
+                </div>
+                <button
+                  class="btn btn-ghost btn-sm"
+                  style={{ flexShrink: 0 }}
+                  onClick={() => regenerateAlt(img)}
+                  disabled={generating || !!regenAltId}
+                  title="Write this image's alt text again"
+                >
+                  {regenAltId === img.id ? <span class="spinner" /> : 'Regenerate'}
+                </button>
+              </div>
+              {staleAltImageIds.value.includes(img.id) && (
+                <div class="alt-text-stale" style={{ fontSize: '11px', color: 'var(--amber, #d29922)', fontFamily: "'DM Mono', monospace", marginBottom: '4px' }}>
+                  Image cropped since this was written — regenerate or check it by hand
                 </div>
               )}
               <textarea
@@ -905,9 +1058,13 @@ export function GenerateTab() {
                 value={alt}
                 placeholder="Alt text for this image..."
                 onInput={(e) => {
-                  const next = [...editAltText.value]
+                  const next = Array.from({ length: images.length }, (_, k) => editAltText.value[k] ?? '')
                   next[i] = (e.target as HTMLTextAreaElement).value
                   editAltText.value = next
+                  // Editing it by hand counts as having checked it
+                  if (staleAltImageIds.value.includes(img.id)) {
+                    staleAltImageIds.value = staleAltImageIds.value.filter((id: string) => id !== img.id)
+                  }
                 }}
               />
               <div style={{
@@ -920,7 +1077,7 @@ export function GenerateTab() {
                   : ` · first ~${ALT_TEXT_DESCRIPTION_TARGET} carry the description`}
               </div>
             </div>
-          ))}
+          )})}
         </div>
       )}
 
