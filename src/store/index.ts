@@ -127,7 +127,7 @@ export const providerConfigs = signal<Record<string, ProviderConfig>>({
     id: 'anthropic',
     enabled: true,
     apiKey: '',
-    defaultModel: 'claude-sonnet-4-20250514',
+    defaultModel: 'claude-opus-5-6',
   },
 })
 

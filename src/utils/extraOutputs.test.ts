@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { normalizeExtras, buildOutputSchema, clampAltText } from './extraOutputs'
+import { normalizeExtras, buildOutputSchema, clampAltText, toStrictSchema } from './extraOutputs'
 
 describe('normalizeExtras — alt text', () => {
   const want = { altText: true }
@@ -62,5 +62,26 @@ describe('clampAltText', () => {
     const [alt] = normalizeExtras({ altText: [long] }, { altText: true }, 1).altText!
     expect(alt.length).toBeLessThanOrEqual(1000)
     expect(alt.endsWith('.')).toBe(true)
+  })
+})
+
+describe('toStrictSchema', () => {
+  it('drops item counts Claude rejects and closes every object', () => {
+    const schema = buildOutputSchema({
+      wantCaption: true,
+      extraOutputs: { altText: true, threadsPost: true },
+      imageCount: 5,
+      voices: [{ key: 'poetic', description: 'lyrical' }, { key: 'dry', description: 'deadpan' }],
+    })
+    const strict = toStrictSchema(schema)
+    const text = JSON.stringify(strict)
+    expect(text).not.toContain('maxItems')
+    expect(strict.properties.altText.minItems).toBe(1)
+    expect(strict.properties.altText.description).toContain('5 total')
+    expect(strict.additionalProperties).toBe(false)
+    expect(strict.properties.poetic.additionalProperties).toBe(false)
+    expect(strict.properties.poetic.required).toContain('threadsPost')
+    // the original is left alone — Ollama still gets the exact count
+    expect(schema.properties.altText.maxItems).toBe(5)
   })
 })

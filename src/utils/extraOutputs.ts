@@ -149,6 +149,37 @@ export function buildOutputSchema(req: {
 }
 
 /**
+ * The same schema, reduced to what Claude's structured outputs accept.
+ *
+ * The API rejects `maxItems`, any `minItems` above 1 and numeric bounds with a 400,
+ * and wants `additionalProperties: false` on every object. Dropping the item counts
+ * loses the hard per-image count Ollama gets, so the count stays in the alt text
+ * description and `normalizeExtras` still pads or trims to one entry per image.
+ */
+export function toStrictSchema(schema: any): any {
+  if (Array.isArray(schema)) return schema.map(toStrictSchema)
+  if (!schema || typeof schema !== 'object') return schema
+
+  const out: Record<string, any> = {}
+  for (const [key, value] of Object.entries(schema)) {
+    if (['maxItems', 'minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'multipleOf'].includes(key)) continue
+    if (key === 'minItems') {
+      out.minItems = Math.min(1, Number(value) || 0)
+      continue
+    }
+    if (key === 'properties') {
+      out.properties = Object.fromEntries(
+        Object.entries(value as Record<string, any>).map(([k, v]) => [k, toStrictSchema(v)])
+      )
+      continue
+    }
+    out[key] = toStrictSchema(value)
+  }
+  if (out.type === 'object') out.additionalProperties = false
+  return out
+}
+
+/**
  * Models routinely sign off a Threads post with a stand-in for the credits —
  * "[credits below]", a bare "Credits:", dot spacers, or an imitation of the real
  * block — even when told not to. The real block is appended afterwards, so any
