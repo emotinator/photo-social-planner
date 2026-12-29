@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'preact/hooks'
-import { currentImages, currentNotes, previewIndex, isReorderDrag } from '../../store'
+import { currentImages, currentNotes, previewIndex, isReorderDrag, editAltText } from '../../store'
+import { moveAligned, removeAligned } from '../../utils/alignedList'
 import { CropEditor } from '../shared/CropEditor'
 import type { DraftImage } from '../../types'
 
@@ -22,7 +23,14 @@ export function ImagesTab() {
     }
   }, [images])
 
+  // Alt text is stored by position, one entry per image. Whenever the images move,
+  // the entries have to move with them — otherwise each description ends up under
+  // a different photograph.
   const removeImage = (id: string) => {
+    const index = currentImages.value.findIndex((img: DraftImage) => img.id === id)
+    if (index >= 0 && editAltText.value.length) {
+      editAltText.value = removeAligned(editAltText.value, index)
+    }
     currentImages.value = currentImages.value.filter((img: DraftImage) => img.id !== id)
     if (previewIndex.value >= currentImages.value.length) {
       previewIndex.value = Math.max(0, currentImages.value.length - 1)
@@ -70,6 +78,9 @@ export function ImagesTab() {
     const [item] = arr.splice(fromIndex, 1)
     arr.splice(toIndex, 0, item)
     currentImages.value = arr
+    if (editAltText.value.length) {
+      editAltText.value = moveAligned(editAltText.value, fromIndex, toIndex, images.length)
+    }
 
     // Keep the preview pointing at the same image
     if (previewIndex.value === fromIndex) {

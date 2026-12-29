@@ -21,7 +21,7 @@ import { buildRepetitionContext } from '../../utils/repetition'
 import { buildVoiceKeys } from '../../utils/voiceKeys'
 import { extractLLMFields, extractUserFields, assembleTemplate, staticTextLength } from '../../utils/templateParser'
 import { useState, useEffect as useEffectAlias } from 'preact/hooks'
-import type { PostTemplate, SnippetSet, CaptionVoice } from '../../types'
+import type { PostTemplate, SnippetSet, CaptionVoice, DraftImage } from '../../types'
 import { PLATFORMS, ALT_TEXT_MAX, ALT_TEXT_DESCRIPTION_TARGET } from '../../types'
 
 /**
@@ -47,6 +47,18 @@ export function GenerateTab() {
   const error = generationError.value
   const [newHashtag, setNewHashtag] = useState('')
   const [outputTab, setOutputTab] = useState<'post' | 'alt' | 'threads'>('post')
+
+  // Thumbnails for the alt text list, so each description sits next to the image it
+  // belongs to — the same pairing the Deliver tab shows
+  const [altThumbs, setAltThumbs] = useState<Record<string, string>>({})
+  useEffect(() => {
+    const urls: Record<string, string> = {}
+    for (const img of images as DraftImage[]) {
+      urls[img.id] = URL.createObjectURL(img.thumbnail || img.blob)
+    }
+    setAltThumbs(urls)
+    return () => Object.values(urls).forEach(URL.revokeObjectURL)
+  }, [images])
 
   // ── Outputs ──
   // The caption is one output among three rather than an assumed baseline, so an
@@ -770,8 +782,10 @@ export function GenerateTab() {
                     } else {
                       editCaption.value = text
                     }
-                    // Keep the extras in step with the chosen voice
-                    applyVariantExtras(variant as VoiceVariant)
+                    // Keep the Threads post in step with the chosen voice. Alt text is
+                    // shared by every voice, so it is left as it stands — re-applying
+                    // the generated copy here would undo edits and any reordering.
+                    applyVariantExtras({ threadsPost: (variant as VoiceVariant).threadsPost })
                   }}
                 >
                   <div style={{ flex: 1 }}>
@@ -893,19 +907,29 @@ export function GenerateTab() {
           <div style={{ fontSize: '11px', color: 'var(--text3)', fontFamily: "'DM Mono', monospace", marginBottom: '8px' }}>
             Paste into Instagram under Advanced settings → Write alt text.
           </div>
-          {editAltText.value.slice(0, images.length).map((alt: string, i: number) => (
-            <div key={i} class="result-field" style={{ marginBottom: '8px' }}>
-              {images.length > 1 && (
-                <div style={{ fontSize: '11px', color: 'var(--text2)', fontFamily: "'DM Mono', monospace", marginBottom: '3px' }}>
-                  Slide {i + 1} of {images.length}
+          {/* One row per image, in carousel order — the same list, read the same way,
+              as the Deliver tab, so the two can never show different pairings. An image
+              added after the run gets an empty box rather than no box. */}
+          {(images as DraftImage[]).map((img, i) => { const alt: string = editAltText.value[i] ?? ''; return (
+            <div key={img.id} class="result-field alt-text-row" style={{ marginBottom: '8px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
+                {altThumbs[img.id] && (
+                  <img
+                    src={altThumbs[img.id]}
+                    alt={img.filename}
+                    style={{ width: '40px', height: '40px', objectFit: 'cover', borderRadius: '4px', flexShrink: 0 }}
+                  />
+                )}
+                <div class="alt-text-row-label" style={{ fontSize: '11px', color: 'var(--text2)', fontFamily: "'DM Mono', monospace", overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {images.length > 1 ? `Slide ${i + 1} of ${images.length} · ` : ''}{img.filename}
                 </div>
-              )}
+              </div>
               <textarea
                 rows={4}
                 value={alt}
                 placeholder="Alt text for this image..."
                 onInput={(e) => {
-                  const next = [...editAltText.value]
+                  const next = Array.from({ length: images.length }, (_, k) => editAltText.value[k] ?? '')
                   next[i] = (e.target as HTMLTextAreaElement).value
                   editAltText.value = next
                 }}
@@ -920,7 +944,7 @@ export function GenerateTab() {
                   : ` · first ~${ALT_TEXT_DESCRIPTION_TARGET} carry the description`}
               </div>
             </div>
-          ))}
+          )})}
         </div>
       )}
 
