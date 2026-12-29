@@ -3,6 +3,7 @@ import {
   savedDrafts, currentImages, currentNotes, currentPlatform, previewIndex,
   editTitle, editCaption, editHashtags, generationResult,
   activeTab, showToast, editingDraftId, scrollToPlanDraftId,
+  voiceVariants, chosenVoiceId, generationStats, generationError,
   selectedProvider, selectedModel,
   assembledPost, selectedTemplateId, snippetSelections,
   editAltText, editThreadsPost, staleAltImageIds,
@@ -87,6 +88,13 @@ export function PlanTab() {
   const buildDraft = useCallback((id: string, existing?: Draft | null): Draft => {
     const now = new Date().toISOString()
     const isTemplateMode = !!selectedTemplateId.value
+    // A multi-voice run's fills live on the chosen voice, not the response's top level
+    const chosen = chosenVoiceId.value ? voiceVariants.value[chosenVoiceId.value] : undefined
+    const generated = generationResult.value
+    const llmFills = chosen?.llmFills
+      ?? (generated && !generated.voiceOutputs ? generated.llmFills : undefined)
+      ?? existing?.templateResolution?.llmFills
+      ?? {}
     return {
       id,
       createdAt: existing?.createdAt || now,
@@ -102,13 +110,15 @@ export function PlanTab() {
       // Extra outputs — only persisted when something was actually generated
       altText: editAltText.value.some((t: string) => t) ? [...editAltText.value] : undefined,
       threadsPost: editThreadsPost.value || undefined,
-      generatedWith: generationResult.value
+      // Only a run since the draft was loaded says anything about how it was made;
+      // otherwise keep what the draft already records
+      generatedWith: generated
         ? {
             provider: selectedProvider.value,
             model: selectedModel.value,
             timestamp: now,
           }
-        : undefined,
+        : existing?.generatedWith,
       plannedDate: existing?.plannedDate,
       threadsPlannedDate: existing?.threadsPlannedDate,
       planOrder: existing?.planOrder,
@@ -118,7 +128,7 @@ export function PlanTab() {
         ? {
             templateId: selectedTemplateId.value,
             snippetSelections: { ...snippetSelections.value },
-            llmFills: generationResult.value?.llmFills || {},
+            llmFills,
           }
         : undefined,
     }
@@ -165,6 +175,14 @@ export function PlanTab() {
     editHashtags.value = draft.hashtags
     editAltText.value = draft.altText || []
     staleAltImageIds.value = []
+    // The last run belongs to whatever was on screen before — its voice variants
+    // would overwrite this draft's post if clicked, and its result would be saved
+    // as this draft's generation details
+    voiceVariants.value = {}
+    chosenVoiceId.value = null
+    generationResult.value = null
+    generationStats.value = null
+    generationError.value = null
     editThreadsPost.value = draft.threadsPost || ''
     editingDraftId.value = draft.id
 

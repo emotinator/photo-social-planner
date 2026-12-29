@@ -101,6 +101,11 @@ export interface VoiceVariant {
   text: string
   altText?: string[]
   threadsPost?: string
+  /** Classic mode: this voice's own title and hashtags */
+  title?: string
+  hashtags?: string[]
+  /** Template mode: this voice's placeholder values, saved with the draft */
+  llmFills?: Record<string, string>
 }
 export const voiceVariants = signal<Record<string, VoiceVariant>>({})  // voiceId -> that voice's outputs
 export const chosenVoiceId = signal<string | null>(null)  // which variant user picked
