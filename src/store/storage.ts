@@ -1,5 +1,6 @@
 import { openDB, type IDBPDatabase } from 'idb'
-import type { Draft, DraftImage, PostTemplate, SnippetSet, CaptionVoice } from '../types'
+import type { Draft, DraftImage, PostTemplate, SnippetSet, CaptionVoice, ProviderConfig } from '../types'
+import { applyGenerationSettings, mergeProviderConfigs, setTheme, threadsCredits } from './index'
 
 const DB_NAME = 'photo-social-planner'
 const DB_VERSION = 3
@@ -198,9 +199,17 @@ export async function exportTemplateBundle(): Promise<string> {
   }
   const providerConfigs = localStorage.getItem('psp-providers')
   if (providerConfigs) {
-    try { settings.providers = JSON.parse(providerConfigs) } catch {}
+    // A bundle is a file that gets backed up, synced and shared — never put the
+    // API key in it. The provider choices travel; the key stays on this machine.
+    try {
+      const parsed = JSON.parse(providerConfigs) as Record<string, ProviderConfig>
+      settings.providers = Object.fromEntries(
+        Object.entries(parsed).map(([id, { apiKey: _omit, ...rest }]) => [id, rest])
+      )
+    } catch {}
   }
   settings.theme = localStorage.getItem('psp-theme') || 'dark'
+  settings.threadsCredits = threadsCredits.value
 
   return JSON.stringify({
     version: 3,
@@ -246,17 +255,15 @@ export async function importTemplateBundle(json: string): Promise<{ templates: n
     }
   }
 
-  // Restore settings if present
+  // Restore settings if present. They go into the live state, not just localStorage:
+  // the app writes its current state back to localStorage on every change, so a
+  // value written there alone is lost the moment any setting is touched.
   if (data.settings) {
-    if (data.settings.generation) {
-      localStorage.setItem('psp-gen-settings', JSON.stringify(data.settings.generation))
-    }
-    if (data.settings.providers) {
-      localStorage.setItem('psp-providers', JSON.stringify(data.settings.providers))
-    }
-    if (data.settings.theme) {
-      localStorage.setItem('psp-theme', data.settings.theme)
-    }
+    if (data.settings.generation) applyGenerationSettings(data.settings.generation)
+    // Merged, not replaced — a bundle carries no API key and must not wipe this one
+    if (data.settings.providers) mergeProviderConfigs(data.settings.providers)
+    if (data.settings.theme === 'dark' || data.settings.theme === 'light') setTheme(data.settings.theme)
+    if (typeof data.settings.threadsCredits === 'string') threadsCredits.value = data.settings.threadsCredits
     settingsRestored = true
   }
 
