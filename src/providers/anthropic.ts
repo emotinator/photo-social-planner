@@ -56,8 +56,13 @@ export const anthropicProvider: LLMProvider = {
 
     const content: any[] = []
 
-    // Add images as content blocks
-    for (const img of req.images) {
+    // Add images as content blocks. With more than one, each is preceded by a label
+    // so the model can tell the files apart — without it a grid image sitting next
+    // to single frames gets its panels counted as separate pictures.
+    for (const [i, img] of req.images.entries()) {
+      if (req.images.length > 1) {
+        content.push({ type: 'text', text: `Image ${i + 1} of ${req.images.length}:` })
+      }
       content.push({
         type: 'image',
         source: {

@@ -65,20 +65,29 @@ export const ollamaProvider: LLMProvider = {
       captionBudget: req.captionBudget,
     })
 
+    // A carousel sent as one message with an image array gives the model no way to
+    // tell where one file ends and the next begins: a grid of four portraits next to
+    // two single frames reads as six pictures, and the alt texts come back assigned
+    // to the wrong slides. One labelled message per file makes the boundaries explicit.
+    const userMessages =
+      req.images.length > 1
+        ? [
+            ...req.images.map((img, i) => ({
+              role: 'user',
+              content: `Image ${i + 1} of ${req.images.length}:`,
+              images: [img.base64],
+            })),
+            { role: 'user', content: userPrompt },
+          ]
+        : [{ role: 'user', content: userPrompt, images: req.images.map((img) => img.base64) }]
+
     const startedAt = performance.now()
     const res = await fetch(`${base}/api/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         model: req.model,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          {
-            role: 'user',
-            content: userPrompt,
-            images: req.images.map((img) => img.base64),
-          },
-        ],
+        messages: [{ role: 'system', content: systemPrompt }, ...userMessages],
         format: schema,
         // Gemma4 reasons before answering unless told not to. That reasoning is
         // billed against num_predict, so a long think leaves the JSON truncated

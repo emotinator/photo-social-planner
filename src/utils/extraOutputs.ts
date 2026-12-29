@@ -48,7 +48,7 @@ export function extraOutputProperties(
       items: { type: 'string' },
       minItems: imageCount,
       maxItems: imageCount,
-      description: `Instagram alt text, one entry per image in order (${imageCount} total). Opens with a literal description of what is visible, about ${ALT_TEXT_DESCRIPTION_TARGET} characters, optionally followed by further true, searchable detail. Hard maximum ${ALT_TEXT_MAX} characters. No "Image of" prefix, no hashtags.`,
+      description: `Instagram alt text, one entry per attached image file in order (${imageCount} total). Opens with a literal description of what is visible, about ${ALT_TEXT_DESCRIPTION_TARGET} characters, optionally followed by further true, searchable detail. A file that is a grid or collage of several frames is still one entry: name the layout and describe every frame in it. Hard maximum ${ALT_TEXT_MAX} characters. No "Image of" prefix, no hashtags.`,
     }
   }
 

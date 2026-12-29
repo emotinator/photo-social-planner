@@ -105,12 +105,19 @@ export function buildExtraOutputsInstruction(
   if (extras.altText) {
     out += `
 
-- "altText": An array of exactly ${imageCount} string${imageCount === 1 ? '' : 's'}, one per image in the order given.
-  Each entry is the Instagram alt text for that specific image. Alt text is read aloud by screen
+- "altText": An array of exactly ${imageCount} string${imageCount === 1 ? '' : 's'}, one per attached image file in the order given.
+  Each entry is the Instagram alt text for that one file. Alt text is read aloud by screen
   readers AND used by Instagram to understand and surface the photo, so write it to serve both:
   - Open with a literal description of what is actually visible: subject, setting, action, light,
     colour, weather, time of day. Aim for about ${ALT_TEXT_DESCRIPTION_TARGET} characters here — one sentence is usually
     right. This opening is what a screen reader user hears first, so it must stand on its own.
+  - COMPOSITES: an attached file may itself be a grid, collage, diptych, triptych or contact sheet —
+    several frames laid out inside one image. That is still ONE image and gets exactly ONE entry.
+    Open that entry by naming the layout and the number of frames ("Grid of four portraits…"),
+    then cover every frame in reading order, left to right and top to bottom: say once what the
+    frames share, then what changes from frame to frame. Never describe a single frame as though
+    it were the whole image, and never let frames from one file spill into another file's entry.
+    A composite may run past the ${ALT_TEXT_DESCRIPTION_TARGET}-character guide — it needs the room to cover every frame.
   - Instagram allows up to ${ALT_TEXT_MAX} characters total, so there is room after that sentence. Use it only
     when you genuinely have more to say: further visible detail, the location, the subject, the genre,
     the technique — terms someone might actually search for. Extra length is optional, never padding.
@@ -118,7 +125,7 @@ export function buildExtraOutputsInstruction(
     image, and do not repeat the same term to game search.
   - Never begin with "Image of", "Photo of", "A picture showing" or similar — start with the content itself.
   - No hashtags, no emoji, no marketing language, no calls to action.
-  - Describe each image on its own terms. Do not write "the second image" or refer to the other slides.`
+  - Each entry covers its own file and nothing else. Do not write "the second image" or refer to the other slides.`
   }
 
   if (extras.threadsPost) {
