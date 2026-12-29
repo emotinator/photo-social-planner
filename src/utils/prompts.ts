@@ -414,7 +414,14 @@ export function buildUserPrompt(notes: string, imageCount: number, snippetSelect
   if (repetition && (repetition.usedTitles.length > 0 || repetition.overusedTerms.length > 0)) {
     prompt += '\n\nTo keep my upcoming posts feeling fresh and original (they should not read like variations of each other):'
     if (repetition.usedTitles.length > 0) {
-      prompt += `\n- Do NOT reuse or closely echo these titles I've already used on planned posts: ${repetition.usedTitles.map((t) => `"${t}"`).join(', ')}`
+      prompt += `\n- Titles I have already used on recent posts. Never reuse one, and never rebuild one by swapping a single word: ${repetition.usedTitles.map((t) => `"${t}"`).join(', ')}`
+    }
+    if (repetition.usedTitleWords.length > 0) {
+      // Naming the titles alone stops exact reuse but not "Amber Tones" → "Amber Glow":
+      // the model treats a title as taken only when both words match. Titles are a
+      // few words long, so the individual words are the unit that has to be retired.
+      prompt += `\n- Those titles have used up these words. A new title must not contain any of them, in any form (plural, -ing, -y and so on): ${repetition.usedTitleWords.join(', ')}`
+      prompt += `\n- When you are writing more than one title in this response, the titles must not share a word with each other either.`
     }
     if (repetition.overusedTerms.length > 0) {
       prompt += `\n- These descriptive words are already appearing a lot across my planned posts — avoid them here and reach for fresh alternatives: ${repetition.overusedTerms.map((t) => t.word).join(', ')}`

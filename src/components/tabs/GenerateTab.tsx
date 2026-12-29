@@ -212,7 +212,14 @@ export function GenerateTab() {
       // Load planned-post metadata fresh (no image blobs) so repetition context
       // reflects the current queue even if the Plan tab was never opened.
       const draftsMeta = (await loadDraftsMeta()).filter((d) => d.id !== editingDraftId.value)
-      const repetition = buildRepetitionContext(draftsMeta)
+      // Template bodies and snippet options recur in every assembled post by design;
+      // handing them over keeps them out of the "overused words" count. Every tab
+      // stays mounted, so the Templates tab has already loaded both lists.
+      const boilerplate = [
+        ...allTemplates.value.map((t: PostTemplate) => t.body),
+        ...allSnippetSets.value.flatMap((s: SnippetSet) => s.options),
+      ].join(' ')
+      const repetition = buildRepetitionContext(draftsMeta, boilerplate)
       const userPrompt = buildUserPrompt(currentNotes.value, images.length, llmSnippets, repetition)
 
       // Determine which voices to generate for
