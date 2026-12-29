@@ -9,7 +9,7 @@ import {
   snippetSelections, snippetLLMContext, assembledPost,
   allCaptionVoices, selectedVoiceIds, voiceVariants, chosenVoiceId,
   captionLength, titleLength,
-  enableCaption, enableAltText, enableThreadsPost, editAltText, editThreadsPost, threadsCredits,
+  enableCaption, enableAltText, enableThreadsPost, editAltText, editThreadsPost, threadsCredits, staleAltImageIds,
   type CaptionLength, type TitleLength, type VoiceVariant,
 } from '../../store'
 import type { CallTimings, GenerateRequest, GenerateResponse, VoiceOutput } from '../../types'
@@ -134,6 +134,7 @@ export function GenerateTab() {
     editCaption.value = ''
     editHashtags.value = []
     editAltText.value = []
+    staleAltImageIds.value = []
     editThreadsPost.value = ''
     assembledPost.value = ''
     generationResult.value = null
@@ -258,7 +259,10 @@ export function GenerateTab() {
       // run replaces only what it was asked for: adding a Threads post must not wipe
       // the caption already planned.
       const keepUnrequested = !!editingDraftId.value
-      if (wantAlt || !keepUnrequested) editAltText.value = []
+      if (wantAlt || !keepUnrequested) {
+        editAltText.value = []
+        staleAltImageIds.value = []
+      }
       if (wantThreads || !keepUnrequested) editThreadsPost.value = ''
 
       // The prompt asks the model to stay clear of titles already used, but a few
@@ -481,6 +485,48 @@ export function GenerateTab() {
       }
     }
   }, [provider, model, images, isTemplateMode, activeTemplate, selVoiceIds, voices, wantCaption, wantAltText, wantThreadsPost, hasAnyOutput])
+
+  // ── Regenerate one slide's alt text ──
+  // After a crop, or to repair one bad description, without re-running the whole
+  // post: one alt-only call with just that image.
+  const [regenAltId, setRegenAltId] = useState<string | null>(null)
+  const regenerateAlt = async (img: DraftImage) => {
+    const p = getProvider(provider)
+    if (!p || !model) {
+      showToast('Select a provider and model first', 'error')
+      return
+    }
+    setRegenAltId(img.id)
+    try {
+      const platform = currentPlatform.value
+      const extras = { altText: true }
+      const result = await p.generate({
+        model,
+        images: [await resizeForLLM(img.blob)],
+        systemPrompt: buildSystemPrompt(platform, undefined, captionLength.value, titleLength.value, extras, 1, undefined, false),
+        userPrompt: buildUserPrompt(currentNotes.value, 1),
+        platform,
+        wantCaption: false,
+        extraOutputs: extras,
+        imageCount: 1,
+      })
+      const text = result.altText?.[0]?.trim()
+      if (!text) throw new Error('No alt text came back — try again')
+
+      // The images may have been reordered while the call ran: write by id
+      const index = currentImages.value.findIndex((x: DraftImage) => x.id === img.id)
+      if (index < 0) return
+      const next = Array.from({ length: currentImages.value.length }, (_, k) => editAltText.value[k] ?? '')
+      next[index] = text
+      editAltText.value = next
+      staleAltImageIds.value = staleAltImageIds.value.filter((id: string) => id !== img.id)
+      showToast(`Alt text rewritten for ${img.filename}`, 'success')
+    } catch (e: any) {
+      showToast(e.message || 'Alt text generation failed', 'error')
+    } finally {
+      setRegenAltId(null)
+    }
+  }
 
   const addHashtag = () => {
     const tag = newHashtag.trim().replace(/^#/, '')
@@ -989,10 +1035,24 @@ export function GenerateTab() {
                     style={{ width: '40px', height: '40px', objectFit: 'cover', borderRadius: '4px', flexShrink: 0 }}
                   />
                 )}
-                <div class="alt-text-row-label" style={{ fontSize: '11px', color: 'var(--text2)', fontFamily: "'DM Mono', monospace", overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                <div class="alt-text-row-label" style={{ fontSize: '11px', color: 'var(--text2)', fontFamily: "'DM Mono', monospace", overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1, minWidth: 0 }}>
                   {images.length > 1 ? `Slide ${i + 1} of ${images.length} · ` : ''}{img.filename}
                 </div>
+                <button
+                  class="btn btn-ghost btn-sm"
+                  style={{ flexShrink: 0 }}
+                  onClick={() => regenerateAlt(img)}
+                  disabled={generating || !!regenAltId}
+                  title="Write this image's alt text again"
+                >
+                  {regenAltId === img.id ? <span class="spinner" /> : 'Regenerate'}
+                </button>
               </div>
+              {staleAltImageIds.value.includes(img.id) && (
+                <div class="alt-text-stale" style={{ fontSize: '11px', color: 'var(--amber, #d29922)', fontFamily: "'DM Mono', monospace", marginBottom: '4px' }}>
+                  Image cropped since this was written — regenerate or check it by hand
+                </div>
+              )}
               <textarea
                 rows={4}
                 value={alt}
@@ -1001,6 +1061,10 @@ export function GenerateTab() {
                   const next = Array.from({ length: images.length }, (_, k) => editAltText.value[k] ?? '')
                   next[i] = (e.target as HTMLTextAreaElement).value
                   editAltText.value = next
+                  // Editing it by hand counts as having checked it
+                  if (staleAltImageIds.value.includes(img.id)) {
+                    staleAltImageIds.value = staleAltImageIds.value.filter((id: string) => id !== img.id)
+                  }
                 }}
               />
               <div style={{

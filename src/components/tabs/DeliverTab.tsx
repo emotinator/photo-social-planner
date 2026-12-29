@@ -3,7 +3,7 @@ import JSZip from 'jszip'
 import {
   currentImages, editTitle, editCaption, editHashtags,
   assembledPost, selectedTemplateId, showToast, activeTab,
-  editAltText, editThreadsPost,
+  editAltText, editThreadsPost, staleAltImageIds,
 } from '../../store'
 import type { DraftImage } from '../../types'
 import { PLATFORMS } from '../../types'
@@ -140,6 +140,11 @@ export function DeliverTab() {
                       <div class="deliver-image-dims">{img.width} x {img.height}</div>
                       {alt && (
                         <div style={{ marginTop: '4px' }}>
+                          {staleAltImageIds.value.includes(img.id) && (
+                            <div class="alt-text-stale" style={{ fontSize: '11px', color: 'var(--amber, #d29922)', fontFamily: "'DM Mono', monospace" }}>
+                              Image cropped since this alt text was written
+                            </div>
+                          )}
                           <div style={{ fontSize: '11px', color: 'var(--text3)', fontFamily: "'DM Mono', monospace", whiteSpace: 'pre-wrap' }}>
                             {alt}
                           </div>

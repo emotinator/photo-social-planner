@@ -55,6 +55,11 @@ export const enableThreadsPost = signal(false)
 
 /** One alt text per image, index-aligned with currentImages */
 export const editAltText = signal<string[]>([])
+/**
+ * Images cropped after their alt text was written. The description may no longer
+ * match what is in the frame, so it is flagged until regenerated or edited by hand.
+ */
+export const staleAltImageIds = signal<string[]>([])
 export const editThreadsPost = signal('')
 
 /**

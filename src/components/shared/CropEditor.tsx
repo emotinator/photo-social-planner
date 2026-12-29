@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks'
 import { createThumbnail } from '../../store/storage'
-import { currentImages, showToast } from '../../store'
+import { currentImages, editAltText, staleAltImageIds, showToast } from '../../store'
 import type { DraftImage } from '../../types'
 
 interface CropEditorProps {
@@ -361,6 +361,12 @@ export function CropEditor({ image, onClose }: CropEditorProps) {
       thumbnail,
       width: canvas.width,
       height: canvas.height,
+    }
+
+    // An alt text written for the uncropped frame may describe what was just cut away
+    const index = currentImages.value.findIndex((img: DraftImage) => img.id === image.id)
+    if (editAltText.value[index]?.trim() && !staleAltImageIds.value.includes(image.id)) {
+      staleAltImageIds.value = [...staleAltImageIds.value, image.id]
     }
 
     currentImages.value = currentImages.value.map((img: DraftImage) =>
